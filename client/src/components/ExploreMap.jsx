@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { MapContainer, Marker, ScaleControl, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -7,21 +7,20 @@ import axios from 'axios';
 import { motion, AnimatePresence } from 'motion/react';
 import { Star, Navigation, X, LocateFixed, List, AlertTriangle, ChevronLeft, ChevronRight, Tag, Radar } from 'lucide-react';
 import FloatingHeader from './FloatingHeader.jsx';
+import BackButton from './BackButton.jsx';
+import ProfileMenu from './ProfileMenu.jsx';
 import BusinessDetailPanel, { googleTravelMode } from './BusinessDetailPanel.jsx';
 import SmartSearchHints from './SmartSearchHints.jsx';
 import SearchBox from './map/SearchBox.jsx';
 import { BaseTiles, BusinessMarkers, RouteLayer, FitResults, CAT_STYLE } from './map/MapLayers.jsx';
 import { MapControls, LayerPicker, RouteCard, NavigationOverlay, PlacePreview } from './map/MapUI.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { suspendedLocalIds } from '../lib/feedback.js';
-import { approvedPlaces } from '../lib/verification.js';
 import { toPlace } from '../lib/businessForm.js';
-import { DEMO_BUSINESSES } from '../lib/demoPlaces.js';
 import { geocodeArea } from '../lib/geocode.js';
 import { parseQuery, searchBusinesses, sortLabel } from '../../../shared/smartSearch.mjs';
 import { fetchRoutes, fmtDistance } from '../lib/routing.js';
 import { fetchFavorites, saveFavorite } from '../lib/businessApi.js';
-import { openStatus, distanceKm, getFavorites } from '../lib/place.js';
+import { openStatus, distanceKm } from '../lib/place.js';
 
 const DEFAULT_CENTER = [-6.2, 106.816666]; // Jakarta — ganti sesuai wilayah pilot
 
@@ -145,18 +144,13 @@ function BusinessListItem({ biz, active, distance, why, rank, onClick, onRoute, 
 export default function ExploreMap() {
   const { user } = useAuth();
   const [params, setParams] = useSearchParams();
-  const [businesses, setBusinesses] = useState(() => {
-    const hidden = suspendedLocalIds();
-    return [...DEMO_BUSINESSES, ...approvedPlaces()].filter((b) => !hidden.has(b.id));
-  });
-  const [demoMode, setDemoMode] = useState(true);
+  const [businesses, setBusinesses] = useState([]);
   const [filter, setFilter] = useState('semua');
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [onlyPromo, setOnlyPromo] = useState(false);
   const [onlyFav, setOnlyFav] = useState(false);
   const [favoritePlaces, setFavoritePlaces] = useState([]);
-  const [localFavorites, setLocalFavorites] = useState([]);
-  const favorites = demoMode ? localFavorites : favoritePlaces.map(place => place.id);
+  const favorites = favoritePlaces.map(place => place.id);
   const [search, setSearch] = useState(() => params.get('q') ?? '');
   const [fitTrigger, setFitTrigger] = useState(() => (params.get('q') ? 1 : 0));
   const [area, setArea] = useState(null);
@@ -219,50 +213,33 @@ export default function ExploreMap() {
   useEffect(() => { locate(false); }, [locate]);
 
   useEffect(() => {
-    setLocalFavorites(user ? getFavorites(user.id) : []);
     setFavoritePlaces([]);
-    if (!user || user.demo) return;
+    if (!user) return;
     const controller = new AbortController();
     fetchFavorites(controller.signal).then(setFavoritePlaces).catch(() => {});
     return () => controller.abort();
   }, [user]);
 
   useEffect(() => {
-    if (user?.demo) {
-      const hidden = suspendedLocalIds();
-      setBusinesses([...DEMO_BUSINESSES, ...approvedPlaces()].filter(b => !hidden.has(b.id)));
-      setDemoMode(true);
-      return;
-    }
     const controller = new AbortController();
     axios.get('/api/businesses', { params: { lat: userPos[0], lng: userPos[1], radius: 5 }, signal: controller.signal })
-      .then(({ data }) => {
-        setBusinesses(data.map(row => toPlace({ ...row, source: 'api' })));
-        setDemoMode(false);
-      })
+      .then(({ data }) => setBusinesses(data.map(row => toPlace({ ...row, source: 'api' }))))
       .catch(error => {
-        if (!axios.isCancel(error) && user) {
+        if (!axios.isCancel(error)) {
           setBusinesses([]);
-          setDemoMode(false);
-          flash('Daftar usaha gagal dimuat.');
+          flash('Daftar usaha gagal dimuat. Periksa koneksi lalu muat ulang.');
         }
       });
     return () => controller.abort();
-  }, [user, userPos]);
+  }, [userPos]);
 
   const sharedId = params.get('usaha');
-  const demoLink = params.get('demo') === '1';
   useEffect(() => {
-    if (!sharedId || String(selected?.id) === sharedId && (selected.source !== 'api') === demoLink) return;
-    if (demoLink || user?.demo) {
-      const sample = [...DEMO_BUSINESSES, ...approvedPlaces()].find(b => String(b.id) === sharedId);
-      if (sample) setSelected(sample);
-      return;
-    }
+    if (!sharedId || String(selected?.id) === sharedId) return;
     if (!/^[1-9]\d*$/.test(sharedId)) return;
-    const localMatch = businesses.find(b => b.source === 'api' && String(b.id) === sharedId);
-    if (localMatch) {
-      setSelected(localMatch);
+    const loaded = businesses.find(b => String(b.id) === sharedId);
+    if (loaded) {
+      setSelected(loaded);
       return;
     }
     const controller = new AbortController();
@@ -270,7 +247,7 @@ export default function ExploreMap() {
       .then(({ data }) => setSelected(toPlace({ ...data, source: 'api' })))
       .catch(error => { if (!axios.isCancel(error)) flash('Usaha tidak ditemukan atau belum tayang.'); });
     return () => controller.abort();
-  }, [sharedId, demoLink, businesses, selected, user?.demo]);
+  }, [sharedId, businesses, selected]);
 
   const persistFavorite = async (biz, saved) => {
     await saveFavorite(biz.id, saved);
@@ -282,14 +259,14 @@ export default function ExploreMap() {
     setSelected(biz);
     setPreview(null);
     setCollapsed(false);
-    if (biz) setParams((p) => { const n = new URLSearchParams(p); n.set('usaha', String(biz.id)); if (biz.source === 'api') n.delete('demo'); else n.set('demo', '1'); return n; }, { replace: true });
+    if (biz) setParams((p) => { const n = new URLSearchParams(p); n.set('usaha', String(biz.id)); return n; }, { replace: true });
   };
 
   const closeDetail = () => {
     setSelected(null);
     setDirIntent(false);
     setPanelView('place');
-    setParams((p) => { const n = new URLSearchParams(p); n.delete('usaha'); n.delete('demo'); return n; }, { replace: true });
+    setParams((p) => { const n = new URLSearchParams(p); n.delete('usaha'); return n; }, { replace: true });
   };
 
   // HP: ketuk pin → kartu ringkas dulu (seperti Google Maps); desktop langsung panel detail
@@ -415,9 +392,9 @@ export default function ExploreMap() {
     }
   };
 
-  // database sebagai sumber utama; mode demo memakai data lokal dengan mesin yang sama
+  // pencarian pintar selalu dijalankan di database
   useEffect(() => {
-    if (demoMode || !q) { setServerPool(null); return undefined; }
+    if (!q) { setServerPool(null); return undefined; }
     const ctrl = new AbortController();
     const t = setTimeout(() => {
       axios
@@ -427,10 +404,10 @@ export default function ExploreMap() {
     }, 250);
     return () => { clearTimeout(t); ctrl.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, demoMode, searchOrigin[0], searchOrigin[1]]);
+  }, [q, searchOrigin[0], searchOrigin[1]]);
 
   const visible = useMemo(() => {
-    const pool = q && serverPool?.q === q ? serverPool.items : onlyFav && !demoMode ? favoritePlaces : businesses;
+    const pool = q && serverPool?.q === q ? serverPool.items : onlyFav ? favoritePlaces : businesses;
     const base = pool.filter((b) => {
       if (filter !== 'semua' && b.category !== filter) return false;
       if (onlyOpen && !openStatus(b.open_hours, b.is_open)?.open) return false;
@@ -442,7 +419,7 @@ export default function ExploreMap() {
     return base
       .map((b) => ({ biz: b, dist: distanceKm(anchor, [b.latitude, b.longitude]) }))
       .sort((a, b) => a.dist - b.dist);
-  }, [businesses, serverPool, q, parsed, filter, onlyOpen, onlyPromo, onlyFav, favorites, nearbyOf, anchor, demoMode, favoritePlaces]);
+  }, [businesses, serverPool, q, parsed, filter, onlyOpen, onlyPromo, onlyFav, favorites, nearbyOf, anchor, favoritePlaces]);
 
   const filtering = Boolean(q) || filter !== 'semua' || onlyOpen || onlyPromo || onlyFav || Boolean(nearbyOf);
   const resultPoints = useMemo(() => visible.slice(0, 20).map((v) => [v.biz.latitude, v.biz.longitude]), [visible]);
@@ -456,7 +433,7 @@ export default function ExploreMap() {
     if ((p.flags.near || sortLabel(p) === 'jarak terdekat') && !hasPreciseLocation && !area) locate(false);
     setFitTrigger((n) => n + 1);
     if (!isDesktop()) setMobileListOpen(true);
-    setParams((prev) => { const n = new URLSearchParams(prev); n.set('q', text); n.delete('usaha'); n.delete('demo'); return n; }, { replace: true });
+    setParams((prev) => { const n = new URLSearchParams(prev); n.set('q', text); n.delete('usaha'); return n; }, { replace: true });
   };
 
   const pickPlace = (biz) => {
@@ -479,14 +456,14 @@ export default function ExploreMap() {
 
   const chips = [
     { key: 'semua', label: 'Semua', active: filter === 'semua' && !onlyOpen && !onlyPromo && !onlyFav, onClick: () => { setFilter('semua'); setOnlyOpen(false); setOnlyPromo(false); setOnlyFav(false); } },
-    ...Object.values(CATEGORIES).map((c) => ({ key: c.key, label: `${c.emoji} ${c.label}`, active: filter === c.key, onClick: () => setFilter((f) => (f === c.key ? 'semua' : c.key)) })),
-    { key: 'open', label: '🕒 Buka sekarang', active: onlyOpen, onClick: () => setOnlyOpen((v) => !v) },
-    { key: 'promo', label: '✨ Promo', active: onlyPromo, onClick: () => setOnlyPromo((v) => !v) },
-    ...(user ? [{ key: 'fav', label: '♥ Favoritku', active: onlyFav, onClick: () => setOnlyFav((v) => !v) }] : []),
+    ...Object.values(CATEGORIES).map((c) => ({ key: c.key, label: c.label, active: filter === c.key, onClick: () => setFilter((f) => (f === c.key ? 'semua' : c.key)) })),
+    { key: 'open', label: 'Buka sekarang', active: onlyOpen, onClick: () => setOnlyOpen((v) => !v) },
+    { key: 'promo', label: 'Promo', active: onlyPromo, onClick: () => setOnlyPromo((v) => !v) },
+    ...(user ? [{ key: 'fav', label: 'Favoritku', active: onlyFav, onClick: () => setOnlyFav((v) => !v) }] : []),
   ];
 
-  const chipCls = (active) => `shrink-0 px-3.5 py-1.5 rounded-full text-[13px] font-semibold shadow-md shadow-navy-900/10 transition-colors ${
-    active ? 'bg-navy-800 text-blue-50' : 'bg-white text-navy-700 hover:bg-blue-50'
+  const chipCls = (active) => `shrink-0 h-9 px-4 rounded-full text-[13px] font-medium ring-1 transition-colors ${
+    active ? 'bg-navy-800 text-white ring-navy-800' : 'bg-white/95 text-navy-700 ring-navy-900/10 shadow-sm hover:bg-white hover:ring-navy-900/25'
   }`;
 
   const resetFilters = () => { setFilter('semua'); setOnlyOpen(false); setOnlyPromo(false); setOnlyFav(false); setSearch(''); setNearbyOf(null); };
@@ -552,26 +529,37 @@ export default function ExploreMap() {
       pool={businesses}
       origin={searchOrigin}
       variant={variant}
-      placeholder="Coba: warung terdekat, kuliner murah…"
+      placeholder="Cari warung, jasa, atau menu"
     />
   );
 
   return (
     <div className="relative h-screen w-full font-body flex overflow-hidden">
+      {/* HP & panel diciutkan: bilah mengambang; desktop: header menyatu dengan kolom kiri */}
       {!navigating && (
         <FloatingHeader
-          label={user?.persona === 'konsumen' ? 'Personal Map' : 'Explore Map'}
+          label="Explore Map"
           onBack={selected ? closeDetail : undefined}
+          className={collapsed ? '' : 'md:hidden'}
         />
       )}
+      {!navigating && !collapsed && (
+        <div className="hidden md:block absolute top-4 right-4 z-[1100]"><ProfileMenu /></div>
+      )}
 
-      {/* ── Kolom kiri desktop: pencarian + daftar hasil ── */}
-      <aside className={`hidden md:flex flex-col shrink-0 bg-white border-r border-blue-200 pt-20 z-[1050] transition-[width] duration-200 overflow-hidden ${collapsed ? 'w-0 border-r-0' : 'w-[25rem]'}`}>
-        <div className="px-4 pb-3 w-[25rem]">
-          {searchBox('panel')}
-          <p className="text-xs text-navy-500 mt-3">{resultCount}{demoMode ? ' · mode demo' : ''}</p>
-        </div>
-        <div className="flex-1 overflow-y-auto border-t border-blue-200 w-[25rem]">
+      {/* ── Kolom kiri desktop: header & pencarian tetap di tempat, hanya daftar yang bergulir ── */}
+      <aside className={`hidden md:flex flex-col shrink-0 bg-white border-r border-blue-200 z-[1050] transition-[width] duration-200 overflow-hidden ${collapsed ? 'w-0 border-r-0' : 'w-[25rem]'}`}>
+        <header className="shrink-0 w-[25rem] px-4 pt-4 pb-4">
+          <div className="flex items-center h-10 -ml-2">
+            <BackButton label="" variant="ghost" className="!min-h-0 h-9 w-9 !px-0 justify-center" />
+            <Link to="/" className="ml-1 font-heading font-extrabold text-[17px] tracking-tight text-navy-800 hover:text-navy-600 transition-colors">PesanLokal</Link>
+            <span className="mx-2 text-blue-300" aria-hidden="true">/</span>
+            <h1 className="text-sm text-navy-500">Explore Map</h1>
+          </div>
+          <div className="mt-3">{searchBox('panel')}</div>
+          <p className="text-xs text-navy-500 mt-3" aria-live="polite">{resultCount}</p>
+        </header>
+        <div className="flex-1 overflow-y-auto border-t border-blue-100 w-[25rem]">
           {resultList((b, dir) => select(b, { directions: dir }))}
         </div>
       </aside>
@@ -596,7 +584,6 @@ export default function ExploreMap() {
               category={catOf(selected.category)}
               userPos={userPos}
               hasPreciseLocation={hasPreciseLocation}
-              local={selected.source !== 'api'}
               search={search}
               onSearch={setSearch}
               route={route}
@@ -614,9 +601,8 @@ export default function ExploreMap() {
               onClose={closeDetail}
               onNearby={showNearby}
               onLocate={() => locate(true)}
-              isSaved={selected.source === 'api' ? favoritePlaces.some(place => place.id === selected.id) : localFavorites.includes(selected.id)}
+              isSaved={favoritePlaces.some(place => place.id === selected.id)}
               onSaveFavorite={persistFavorite}
-              onFavoritesChange={() => user && setLocalFavorites(getFavorites(user.id))}
               startInDirections={dirIntent}
             />
           </motion.div>
@@ -641,7 +627,7 @@ export default function ExploreMap() {
         {!navigating && (
           <>
             {/* chip kategori melayang (desktop) */}
-            <div className="hidden md:flex absolute top-4 left-10 right-44 z-[1060] gap-2 overflow-x-auto no-scrollbar pb-2" role="toolbar" aria-label="Filter peta">
+            <div className={`hidden md:flex absolute left-10 right-44 z-[1060] gap-2 overflow-x-auto no-scrollbar pb-2 ${collapsed ? 'top-20' : 'top-4'}`} role="toolbar" aria-label="Filter peta">
               {chips.map((c) => (
                 <button key={c.key} type="button" onClick={c.onClick} aria-pressed={c.active} className={chipCls(c.active)}>{c.label}</button>
               ))}
@@ -705,12 +691,6 @@ export default function ExploreMap() {
           >
             <List size={16} /> Daftar ({visible.length})
           </button>
-        )}
-
-        {demoMode && !navigating && !route && (
-          <div className="hidden md:block absolute bottom-6 left-1/2 -translate-x-1/2 z-[1000] bg-navy-800/90 text-blue-50 text-xs font-medium px-3.5 py-1.5 rounded-full shadow">
-            Mode demo — database belum tersambung
-          </div>
         )}
 
         {/* ringkasan rute saat panel ditutup/diciutkan */}
@@ -784,7 +764,6 @@ export default function ExploreMap() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="font-heading font-bold text-sm text-navy-800">{resultCount}</p>
-                    {demoMode && <p className="text-[11px] text-navy-500">Mode demo — database belum tersambung</p>}
                   </div>
                   <div className="flex items-center gap-1">
                     <button type="button" onClick={() => { setMobileListOpen(false); setFitTrigger((n) => n + 1); }} className="text-xs font-bold text-info px-2.5 py-1.5 rounded-full hover:bg-blue-100">Lihat di peta</button>

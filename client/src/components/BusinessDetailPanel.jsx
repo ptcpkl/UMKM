@@ -3,16 +3,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  X, Star, Phone, Navigation, Clock, MapPin, Search, ArrowLeft, Bookmark, Radar, Send, Share2,
+  X, Star, Phone, Navigation, Clock, MapPin, ArrowLeft, Bookmark, Radar, Send, Share2,
   MessageCircle, Check, ChevronDown, ChevronRight, Copy, Globe, BookOpen, Wallet, BadgeCheck,
   Flag, Car, Bike, Motorbike, Footprints, CircleAlert, LocateFixed, ExternalLink, CornerUpLeft, CornerUpRight,
   ArrowUp, RotateCcw, Tag, Info, UtensilsCrossed, ShoppingBag, Truck, Store, LogIn,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
-import { REPORT_REASONS, fetchReviews, submitReview, submitReport, hasOpenLocalReport } from '../lib/feedback.js';
+import { REPORT_REASONS, fetchReviews, submitReview, submitReport } from '../lib/feedback.js';
 import { fetchRoute, fmtDistance, fmtDuration, arrivalTime } from '../lib/routing.js';
-import { weeklyHours, openStatus, todayKey, distanceKm, toggleFavorite, formatRupiah } from '../lib/place.js';
+import { weeklyHours, openStatus, todayKey, distanceKm, formatRupiah } from '../lib/place.js';
 import { PAYMENT_OPTIONS, AMENITY_OPTIONS, labelOf } from '../lib/businessForm.js';
+import { icon } from 'leaflet';
 
 export const ROUTE_MODES = [
   { key: 'driving', label: 'Mobil', icon: Car },
@@ -111,13 +112,14 @@ const stepIcon = (s) => {
 };
 
 export default function BusinessDetailPanel({
-  biz, category, userPos, hasPreciseLocation, local, search, onSearch,
+  biz, category, userPos, hasPreciseLocation, search, onSearch,
   route, routing, routeError, routeMode, onRouteMode, onRoute, onClearRoute, onClose, onNearby, onLocate,
-  isSaved, onSaveFavorite, onFavoritesChange, startInDirections = false, onPickAlt, onStartNav, focusStep, onFocusStep, onViewChange,
+  isSaved, onSaveFavorite, startInDirections = false, onPickAlt, onStartNav, focusStep, onFocusStep, onViewChange,
 }) {
   const { user } = useAuth();
   const [view, setView] = useState(startInDirections ? 'directions' : 'place');
   const [tab, setTab] = useState('ringkasan');
+  const [stuck, setStuck] = useState(false);
   const [hoursOpen, setHoursOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(true);
   const [toast, setToast] = useState(null);
@@ -144,21 +146,25 @@ export default function BusinessDetailPanel({
     setForm({ rating: 0, comment: '' });
     setReviewState({ sending: false, error: '', done: false });
     setReport({ reason: '', detail: '' });
-    setReportState({ sending: false, error: '', done: user ? hasOpenLocalReport(biz.id, user.id) : false });
+    setReportState({ sending: false, error: '', done: false });
     setLoadingReviews(true);
-    fetchReviews(biz, { local }).then((list) => {
+    fetchReviews(biz).then((list) => {
       if (!alive) return;
       setReviews(list);
       setLoadingReviews(false);
+    }).catch(() => {
+      if (!alive) return;
+      setReviews([]);
+      setLoadingReviews(false);
     });
     return () => { alive = false; };
-  }, [biz, local, user, startInDirections]);
+  }, [biz, user, startInDirections]);
 
   useEffect(() => {
-    if (!local) recordBusinessActivity(biz.id, 'view');
-  }, [biz.id, local]);
+    recordBusinessActivity(biz.id, 'view');
+  }, [biz.id]);
 
-  const trackContact = () => { if (!local) recordBusinessActivity(biz.id, 'contact'); };
+  const trackContact = () => recordBusinessActivity(biz.id, 'contact');
 
   // estimasi waktu per moda untuk ikon di tampilan petunjuk arah, seperti Google Maps
   useEffect(() => {
@@ -190,10 +196,9 @@ export default function BusinessDetailPanel({
     setTimeout(() => setToast(null), 2600);
   };
 
-  const baseCount = Number(biz.reviews) || 0;
-  const baseRating = Number(biz.rating) || 0;
-  const totalCount = baseCount + reviews.length;
-  const avg = totalCount ? (baseRating * baseCount + reviews.reduce((s, r) => s + r.rating, 0)) / totalCount : 0;
+  // ringkasan dari daftar ulasan yang dimuat; sebelum termuat pakai agregat dari server
+  const totalCount = loadingReviews ? Number(biz.reviews) || 0 : reviews.length;
+  const avg = loadingReviews ? Number(biz.rating) || 0 : reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : 0;
   const myReview = user ? reviews.find((r) => r.user_id === user.id) : null;
 
   const week = weeklyHours(biz.open_hours);
@@ -210,7 +215,7 @@ export default function BusinessDetailPanel({
 
   const gmapsPlace = `https://www.google.com/maps/search/?api=1&query=${biz.latitude},${biz.longitude}`;
   const gmapsDir = `https://www.google.com/maps/dir/?api=1&origin=${userPos[0]},${userPos[1]}&destination=${biz.latitude},${biz.longitude}&travelmode=${googleTravelMode(routeMode)}`;
-  const shareUrl = `${window.location.origin}/explore?usaha=${biz.id}${local ? '&demo=1' : ''}`;
+  const shareUrl = `${window.location.origin}/explore?usaha=${biz.id}`;
   const shareText = `${biz.name}${biz.address ? ` — ${biz.address}` : ''}`;
 
   const copy = async (text, msg) => {
@@ -227,12 +232,7 @@ export default function BusinessDetailPanel({
     if (saving) return;
     setSaving(true);
     try {
-      if (local || user.demo) {
-        toggleFavorite(user.id, biz.id);
-        onFavoritesChange?.();
-      } else {
-        await onSaveFavorite(biz, !saved);
-      }
+      await onSaveFavorite(biz, !saved);
       flash(saved ? 'Dihapus dari favorit' : 'Disimpan ke favoritmu');
     } catch {
       flash('Favorit gagal diperbarui. Coba lagi.');
@@ -265,7 +265,7 @@ export default function BusinessDetailPanel({
     if (!form.rating) return setReviewState({ sending: false, error: 'Pilih jumlah bintang dulu.', done: false });
     setReviewState({ sending: true, error: '', done: false });
     try {
-      const savedReview = await submitReview(biz, user, form, { local: local || user.demo });
+      const savedReview = await submitReview(biz, user, form);
       setReviews((list) => [savedReview, ...list.filter((r) => r.user_id !== user.id)]);
       setReviewState({ sending: false, error: '', done: true });
       setForm({ rating: 0, comment: '' });
@@ -282,7 +282,7 @@ export default function BusinessDetailPanel({
     }
     setReportState({ sending: true, error: '', done: false });
     try {
-      await submitReport(biz, user, report, { local: local || user.demo });
+      await submitReport(biz, user, report);
       setReportState({ sending: false, error: '', done: true });
     } catch (err) {
       setReportState({ sending: false, error: err.response?.data?.message ?? 'Laporan gagal dikirim. Coba lagi.', done: false });
@@ -320,31 +320,34 @@ export default function BusinessDetailPanel({
       <AnimatePresence mode="wait" initial={false}>
         {/* ═══ TAMPILAN TEMPAT ═══ */}
         {view === 'place' && (
-          <motion.div key="place" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={{ duration: 0.18 }} className="flex-1 overflow-y-auto">
-            {/* foto + kotak pencarian mengambang */}
-            <div className="relative h-48 md:h-56 bg-blue-100">
-              {biz.photo || biz.photo_url ? (
-                <img src={biz.photo ?? biz.photo_url} alt={`Foto ${biz.name}`} className="w-full h-full object-cover" />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-6xl">{category.emoji}</div>
-              )}
-              <div className="absolute top-3 inset-x-3 flex items-center gap-1 bg-white rounded-full shadow-lg shadow-navy-900/20 pl-1 pr-1.5 py-1">
-                <button type="button" onClick={onClose} className="p-2 rounded-full hover:bg-blue-100 text-navy-700 transition-colors" aria-label="Kembali ke hasil pencarian">
+          <motion.div key="place" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={{ duration: 0.18 }} className="flex-1 overflow-y-auto" onScroll={(e) => setStuck(e.currentTarget.scrollTop > 120)}>
+            {/* kotak pencarian menempel di atas saat digulir; latar putih muncul setelah foto lewat */}
+            <div className="sticky top-0 z-20 h-0">
+              <div className={`absolute inset-x-0 top-0 h-[68px] bg-white border-b border-blue-200 transition-opacity duration-200 ${stuck ? 'opacity-100' : 'opacity-0'}`} aria-hidden="true" />
+              <div className={`absolute top-3 inset-x-3 flex items-center h-11 bg-white rounded-xl px-1 ring-1 transition-shadow duration-200 ${stuck ? 'ring-blue-200' : 'ring-navy-900/10 shadow-lg shadow-navy-900/15'}`}>
+                <button type="button" onClick={onClose} className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-blue-100 text-navy-700 transition-colors" aria-label="Kembali ke hasil pencarian">
                   <ArrowLeft size={18} />
                 </button>
+                <span className="w-px h-5 bg-blue-200 mx-1" aria-hidden="true" />
                 <label htmlFor="panel-search" className="sr-only">Cari usaha</label>
                 <input
                   id="panel-search"
                   value={search || biz.name}
                   onChange={(e) => { onSearch(e.target.value); onClose(); }}
                   onFocus={(e) => e.target.select()}
-                  className="flex-1 min-w-0 bg-transparent outline-none text-sm text-navy-800 px-1"
+                  className="flex-1 min-w-0 bg-transparent outline-none text-sm text-navy-800 px-2"
                 />
-                <Search size={17} className="text-navy-500 shrink-0 mx-1" aria-hidden="true" />
-                <button type="button" onClick={() => { onSearch(''); onClose(); }} className="p-1.5 rounded-full hover:bg-blue-100 text-navy-500 transition-colors" aria-label="Hapus pencarian dan tutup">
+                <button type="button" onClick={() => { onSearch(''); onClose(); }} className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-blue-100 text-navy-500 transition-colors" aria-label="Hapus pencarian dan tutup">
                   <X size={17} />
                 </button>
               </div>
+            </div>
+            <div className="relative h-48 md:h-56 bg-blue-100">
+              {biz.photo || biz.photo_url ? (
+                <img src={biz.photo ?? biz.photo_url} alt={`Foto ${biz.name}`} className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-6xl">{category.emoji}</div>
+              )}
             </div>
 
             {/* identitas */}
@@ -367,7 +370,7 @@ export default function BusinessDetailPanel({
             </div>
 
             {/* tab */}
-            <div className="sticky top-0 z-10 bg-white mt-3 border-b border-blue-200 flex px-2" role="tablist" aria-label="Bagian detail usaha">
+            <div className="sticky top-[68px] z-10 bg-white mt-3 border-b border-blue-200 flex px-2" role="tablist" aria-label="Bagian detail usaha">
               {TABS.map((t) => (
                 <button
                   key={t.key}
